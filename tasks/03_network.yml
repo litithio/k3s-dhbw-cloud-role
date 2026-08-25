@@ -70,6 +70,16 @@
 
 - name: Compute derived network settings
   ansible.builtin.set_fact:
+    # Every entry of k3s_node_labels becomes its own --node-label argument, joined
+    # like the --tls-san list further down. map('string') keeps a YAML value like
+    # true from breaking the join, k3s takes the label value as a string anyway.
+    # Set here and not next to the exec args below, because a fact is only safe to
+    # read in a later task than the one that sets it.
+    _k3s_node_label_args: >-
+      {{ ('--node-label ' + (k3s_node_labels | dict2items | map(attribute='key')
+          | zip(k3s_node_labels | dict2items | map(attribute='value') | map('string'))
+          | map('join', '=') | join(' --node-label ')))
+         if k3s_node_labels else '' }}
     _node_ip_list: "{{ _ip_families_ordered | map('extract', {'ipv4': _node_ipv4, 'ipv6': _node_ipv6}) | reject('equalto', '') | list }}"
     _cluster_cidr_list: "{{ _ip_families_ordered | map('extract', {'ipv4': k3s_cluster_cidr_ipv4, 'ipv6': k3s_cluster_cidr_ipv6}) | list }}"
     _service_cidr_list: "{{ _ip_families_ordered | map('extract', {'ipv4': k3s_service_cidr_ipv4, 'ipv6': k3s_service_cidr_ipv6}) | list }}"
@@ -90,6 +100,7 @@
     _k3s_agent_exec_args: >-
       {{ [
            '--node-ip=' + (_node_ip_list | join(',')),
+           _k3s_node_label_args,
            (k3s_extra_agent_exec_args if (k3s_extra_agent_exec_args | length > 0) else '')
          ] | select | join(' ') }}
 
@@ -109,5 +120,6 @@
            '--service-cidr=' + (_service_cidr_list | join(',')),
            '--node-ip=' + (_node_ip_list | join(',')),
            ('--node-external-ip=' + _node_external_ip) if (_node_external_ip | length > 0) else '',
+           _k3s_node_label_args,
            (k3s_extra_exec_args if (k3s_extra_exec_args | length > 0) else '')
          ] | select | join(' ') }}

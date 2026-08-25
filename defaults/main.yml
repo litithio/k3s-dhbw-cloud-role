@@ -86,8 +86,8 @@ k3s_extra_exec_args: ""
 
 # Extra arguments appended verbatim to the computed k3s agent install arguments.
 # Use it for per-node flags that must be in place from the moment the node
-# registers, e.g. --node-label. Labels applied later through the API are not
-# visible to workloads scheduled during the same run.
+# registers, e.g. --node-taint. For node labels use k3s_node_labels below, so
+# the role knows them instead of only passing them through.
 #
 # Only takes effect while k3s is installed. On a node that already runs k3s the
 # install task is skipped (creates: /usr/local/bin/k3s), so changing this value
@@ -97,6 +97,18 @@ k3s_extra_agent_exec_args: ""
 
 # Standard path where K3s stores the main kubeconfig file on the node.
 kubeconfig_root: /etc/rancher/k3s/k3s.yaml
+
+# Node labels for this host, as a mapping. The role turns every entry into a
+# --node-label argument and passes it to the k3s install, for servers as well as
+# for agents. Passing the same labels through k3s_extra_agent_exec_args also
+# works, but then only k3s sees them. Node-level decisions in this role are made
+# before the node exists, so they cannot read the labels back from the API and
+# need this mapping, see the Longhorn prerequisites in tasks/02_bootstrap.yml.
+#
+# Like the raw arguments, this only takes effect while k3s is installed. On a
+# node that already runs k3s the install task is skipped, so a changed mapping
+# reaches that node only after a reinstall.
+k3s_node_labels: {}
 
 # Destination on the Ansible control node where the server's kubeconfig is
 # fetched (full path + filename). Empty = the default per-host name
@@ -197,8 +209,8 @@ skaffold_version: "latest"
 # where the k3s-default local-path storage is node-local and offers no failover),
 # OFF on a single node (local-path is enough and replication buys nothing). Set
 # explicitly to true or false to override the auto-detection. Longhorn attaches
-# volumes via iSCSI on EVERY node and uses NFS for RWX volumes, so open-iscsi +
-# nfs-common are installed automatically on all nodes during bootstrap when on.
+# volumes via iSCSI, so open-iscsi is installed during bootstrap on the nodes
+# Longhorn may use, i.e. those matching longhorn_node_selector below.
 longhorn_enabled: "{{ (ansible_play_hosts_all | default([]) | length) > 1 }}"
 longhorn_namespace: longhorn-system
 
@@ -208,8 +220,14 @@ longhorn_namespace: longhorn-system
 # deployer) and to the system-managed-components-node-selector setting for the
 # instance managers, engine images and the CSI plugin. Only both together keep
 # Longhorn off a node. The nodes must carry the labels before this role runs,
-# see k3s_extra_agent_exec_args.
+# see k3s_node_labels.
 longhorn_node_selector: {}
+
+# Install nfs-common, which Longhorn needs to mount ReadWriteMany volumes. It is
+# off because RWX is the exception and the package pulls in rpcbind, which then
+# listens on port 111 on every node it is installed on. Turn it on for a cluster
+# that uses RWX volumes, otherwise their mount fails.
+longhorn_rwx_enabled: false
 
 # Longhorn Helm chart version. Empty = latest from the chart repository; pin a tag
 # (e.g. "1.7.2") for reproducible installs.
