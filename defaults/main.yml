@@ -88,6 +88,11 @@ k3s_extra_exec_args: ""
 # Use it for per-node flags that must be in place from the moment the node
 # registers, e.g. --node-label. Labels applied later through the API are not
 # visible to workloads scheduled during the same run.
+#
+# Only takes effect while k3s is installed. On a node that already runs k3s the
+# install task is skipped (creates: /usr/local/bin/k3s), so changing this value
+# later does not reach that node. Set it before the first run, or reinstall the
+# agent.
 k3s_extra_agent_exec_args: ""
 
 # Standard path where K3s stores the main kubeconfig file on the node.
