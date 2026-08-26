@@ -16,19 +16,44 @@
         kubeconfig: "{{ kubeconfig_root }}"
       register: _cluster_nodes
 
+    # With longhorn_node_selector set, only the matching nodes can hold replicas,
+    # so counting every node in the cluster would let an impossible replica count
+    # pass. _longhorn_eligible_nodes is that subset, and the whole cluster when
+    # the selector is empty.
+    # A node is eligible when it carries every label in longhorn_node_selector.
+    # difference() on the dict2items lists is empty exactly then. With an empty
+    # selector every node qualifies, which is the previous behaviour.
+    # set_fact survives the play, so a second run of the role in the same
+    # playbook would append to the previous list. Start from empty every time.
+    - name: Reset the eligible node list
+      ansible.builtin.set_fact:
+        _longhorn_eligible_nodes: []
+
+    - name: Determine the nodes Longhorn may use
+      ansible.builtin.set_fact:
+        _longhorn_eligible_nodes: >-
+          {{ _longhorn_eligible_nodes
+             + ([item] if (longhorn_node_selector | dict2items
+                           | difference((item.metadata.labels | default({})) | dict2items))
+                          | length == 0 else []) }}
+      loop: "{{ _cluster_nodes.resources }}"
+      loop_control:
+        label: "{{ item.metadata.name }}"
+
     - name: Validate longhorn_replica_count fits the cluster
       ansible.builtin.assert:
         that:
           - longhorn_replica_count | int >= 1
-          - longhorn_replica_count | int <= (_cluster_nodes.resources | length)
+          - longhorn_replica_count | int <= (_longhorn_eligible_nodes | length)
         fail_msg: >-
-          longhorn_replica_count={{ longhorn_replica_count }} is invalid for a cluster
-          with {{ _cluster_nodes.resources | length }} node(s). It must be between 1
-          and the number of nodes — otherwise replicas can never be scheduled and
-          volumes stay permanently "Degraded". Lower longhorn_replica_count or add nodes.
+          longhorn_replica_count={{ longhorn_replica_count }} is invalid for
+          {{ _longhorn_eligible_nodes | length }} eligible node(s). It must be between 1
+          and the number of nodes Longhorn may use — otherwise replicas can never be
+          scheduled and volumes stay permanently "Degraded". Lower
+          longhorn_replica_count, widen longhorn_node_selector or add nodes.
         success_msg: >-
           longhorn_replica_count={{ longhorn_replica_count }} OK for
-          {{ _cluster_nodes.resources | length }} node(s).
+          {{ _longhorn_eligible_nodes | length }} eligible node(s).
 
     - name: Ensure longhorn namespace exists
       kubernetes.core.k8s:
@@ -49,6 +74,9 @@
         kubeconfig: "{{ kubeconfig_root }}"
         state: present
         values:
+          # Chart default is an empty mapping, so an unset variable changes nothing.
+          global:
+            nodeSelector: "{{ longhorn_node_selector }}"
           persistence:
             defaultClass: "{{ longhorn_default_storage_class | bool }}"
             defaultClassReplicaCount: "{{ longhorn_replica_count | int }}"
@@ -59,6 +87,14 @@
             # -- to NEW volumes only. Existing volumes keep the locality in their spec.
             defaultDataLocality: "{{ longhorn_data_locality }}"
           defaultSettings:
+            # Longhorn separates key and value with a colon here, not with an
+            # equals sign, and joins several labels with a semicolon. omit keeps
+            # the key out of the values when the variable is empty.
+            systemManagedComponentsNodeSelector: >-
+              {{ (longhorn_node_selector | dict2items | map(attribute='key')
+                  | zip(longhorn_node_selector | dict2items | map(attribute='value'))
+                  | map('join', ':') | join(';'))
+                 if longhorn_node_selector else omit }}
             defaultReplicaCount: "{{ longhorn_replica_count | int }}"
             # Same locality default for volumes created outside the StorageClass.
             defaultDataLocality: "{{ longhorn_data_locality }}"

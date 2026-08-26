@@ -144,23 +144,56 @@
       fi
 
 # -----------------------------------------
-# Longhorn node prerequisites (all nodes)
+# Longhorn node prerequisites (Longhorn nodes)
 # -----------------------------------------
-# Longhorn attaches volumes via iSCSI on every node and uses NFS for RWX volumes,
-# so open-iscsi (+ running iscsid) and nfs-common must be present cluster-wide —
-# agents included. Only installed when Longhorn is enabled.
+# Longhorn attaches volumes over iSCSI, so open-iscsi and a running iscsid must be
+# present wherever a replica may end up. That is the set longhorn_node_selector
+# describes, and a node belongs to it when its k3s_node_labels carry every entry of
+# the selector, the same comparison tasks/08_addons_longhorn.yml makes against the
+# real node labels. An empty selector means every node, as before.
+#
+# The node does not exist yet at this point, hence the mapping instead of a lookup
+# against the API. Nodes outside the set stay without the packages, so no iscsid and
+# no nfs-common runs where nothing attaches a volume.
+#
+# Both sides are reduced to "key=value" strings first. k3s writes every label value
+# as a string, so a selector value of 1 and a label value of "1" describe the same
+# node, while a comparison of the raw mappings would call them different and leave
+# that node without the packages.
+- name: Decide whether Longhorn may use this node
+  ansible.builtin.set_fact:
+    _longhorn_selector_pairs: "{{ longhorn_node_selector | dict2items | map(attribute='key')
+                                  | zip(longhorn_node_selector | dict2items | map(attribute='value') | map('string'))
+                                  | map('join', '=') | list }}"
+    _longhorn_label_pairs: "{{ k3s_node_labels | dict2items | map(attribute='key')
+                               | zip(k3s_node_labels | dict2items | map(attribute='value') | map('string'))
+                               | map('join', '=') | list }}"
+
 - name: Install Longhorn node prerequisites
   become: true
-  when: longhorn_enabled | bool
+  when:
+    - longhorn_enabled | bool
+    - (_longhorn_selector_pairs | difference(_longhorn_label_pairs)) | length == 0
   block:
-    - name: Ensure open-iscsi and nfs-common are installed
+    - name: Ensure open-iscsi is installed
       ansible.builtin.apt:
         name:
           - open-iscsi
+        state: present
+        update_cache: true
+        cache_valid_time: 86400
+
+    # nfs-common is only needed to mount RWX volumes, and it pulls in rpcbind, which
+    # then listens on port 111. A cluster without RWX volumes carries that port for
+    # nothing, so the package follows longhorn_rwx_enabled and not the add-on.
+    - name: Ensure nfs-common is installed
+      ansible.builtin.apt:
+        name:
           - nfs-common
         state: present
         update_cache: true
         cache_valid_time: 86400
+      when: longhorn_rwx_enabled | bool
 
     - name: Persist iscsi_tcp kernel module load
       ansible.builtin.copy:
